@@ -2,6 +2,7 @@
 // Team MAO
 // 28/10/2026
 #include "RPG.h"
+#include "enemy.h"
 #include <iostream>
 #include <fstream>
 #include <string>
@@ -132,8 +133,20 @@ void RPG::ClassSelect()
         }
     }
 }
+/*
+void RPG::swing()
+{
+    cout<< "You swing you sword. "<< endl;
+    takeDamage();
+}
+*/
 void RPG::upgrade()
 {
+}
+void RPG::getHurt(int oof)
+{
+    HP = HP - oof;
+    cout<< "Tou have taken "<< oof<< " damage."<< endl;
 }
 void RPG::Menu()
 {
