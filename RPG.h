@@ -16,14 +16,20 @@ class RPG
     string Location;
 
     int level=1, statPoints=5, Cstr=0, Cdex=0, Ccon=0, Ccast=0, Cmana=0;
+    int str_mod = 0, dex_mod = 0, hp_mod = 0, cast_mod = 0, mana_mod = 0;
     int XP=0, Gold=0, HP=1;
     bool endGame=1;
     public:
+    
+    friend class enemy;
 
     RPG();//default constructor
     // setter functions
     void setName(string newName){name = newName;}                           // set new character name
     void ClassSelect();
+
+    void swing();
+    void cast(int spell);
 
     void setLocation(string placeFC){Location = placeFC;}
     void setClass(string classFC){Class = classFC;}
@@ -55,7 +61,10 @@ class RPG
     int getXP(){return XP;}
     int getGold(){return Gold;}
     string getLocation(){return Location;}
-    int getHP(){return HP;}
+    int getHP() const {return HP;}
+
+    //Combaat things
+    void getHurt(int oof);
 
     // save functions
     void getLine();
@@ -72,36 +81,40 @@ class RPG
     void travelB(){}
     void travelD(){}
 
+    void equip();
+
+
 };
 
 /*
 while loop for copy & paste
-
-
- cout<<"=>";cin>> c;
-        if(c==1)
-        {
-
-        }
-        else if(c==2)
+        int c = 0;
+        while (c < 1 || c > 5)
+        cout << "=>";
+        cin >> c;
+        if (c == 1)
         {
             
         }
-        else if(c==3)
+        else if (c == 2)
+        {
+
+        }
+        else if (c == 3)
+        {
+
+        }
+        else if (c == 4)
         {
 
         }
 
-        else if(c==4)
-        {
-
-        }
-
-        //restart while loop
+        // restart while loop
         else
-            {cerr<<"Invalid Choice Entered. Please enter again.\n=>";}
+        {
+            cerr << "Invalid Choice Entered. Please enter again.\n=>";
+        }
     }
-
 
 
 */
