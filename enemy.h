@@ -7,13 +7,15 @@ class enemy
 {
     string name;
     int hp, atk, xpDrop, gDrop;
-    public:
+
+public:
+    friend class RPG;
     enemy(string NAME, int HP, int ATK, int XPdrop, int Gdrop);
-    void attack();
+    int attack();
     void takeDamage(int dmg);
     void die();
-    void createGoblin();
-    
-    ~enemy(){};
-
+    friend void createGoblin();
+    void enemyturn();
+    void combat(string Nme);
+    ~enemy() {};
 };
