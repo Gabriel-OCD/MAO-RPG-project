@@ -1,0 +1,430 @@
+// Turn-based combat: endless waves of enemies, gold drops, and a shop between fights.
+// Build: g++ -std=c++17 -Wall -Wextra -o combat turn_based_combat.cpp
+// Run:   ./combat
+
+#include <algorithm>
+#include <cstdlib>
+#include <iostream>
+#include <limits>
+#include <random>
+#include <string>
+#include <vector>
+
+// ---------- Helpers ----------
+
+int randRange(int lo, int hi) {
+    static std::mt19937 gen{std::random_device{}()};
+    return std::uniform_int_distribution<int>(lo, hi)(gen);
+}
+
+// ---------- Base character ----------
+
+class Character {
+public:
+    Character(std::string name, int hp, int attack, int defense)
+        : name_(std::move(name)), hp_(hp), maxHp_(hp),
+          attack_(attack), defense_(defense) {}
+    virtual ~Character() = default;
+
+    const std::string& name() const { return name_; }
+    int hp() const { return hp_; }
+    int maxHp() const { return maxHp_; }
+    bool isAlive() const { return hp_ > 0; }
+
+    void startTurn() { defending_ = false; }
+    void defend() { defending_ = true; }
+
+    // Rolls damage for a normal hit (attack +/- 20%).
+    int rollAttack() const {
+        int variance = std::max(1, attack_ / 5);
+        return attack_ + randRange(-variance, variance);
+    }
+
+    // Applies defense (and guard stance) then returns the damage actually taken.
+    int takeDamage(int raw) {
+        int dmg = std::max(1, raw - defense_);
+        if (defending_) dmg = std::max(1, dmg / 2);
+        hp_ = std::max(0, hp_ - dmg);
+        return dmg;
+    }
+
+    int heal(int amount) {
+        int before = hp_;
+        hp_ = std::min(maxHp_, hp_ + amount);
+        return hp_ - before;
+    }
+
+    // Permanent upgrades (used by the shop).
+    void increaseAttack(int amount) { attack_ += amount; }
+    void increaseDefense(int amount) { defense_ += amount; }
+    void increaseMaxHp(int amount) { maxHp_ += amount; hp_ += amount; }
+
+    int attackStat() const { return attack_; }
+    int defenseStat() const { return defense_; }
+
+    void printStatus() const {
+        const int barWidth = 20;
+        int filled = (hp_ * barWidth) / maxHp_;
+        std::cout << name_ << " [" << std::string(filled, '#')
+                  << std::string(barWidth - filled, '-') << "] "
+                  << hp_ << "/" << maxHp_ << " HP";
+    }
+
+protected:
+    std::string name_;
+    int hp_, maxHp_;
+    int attack_, defense_;
+    bool defending_ = false;
+};
+
+// ---------- Player ----------
+
+class Player : public Character {
+public:
+    Player(std::string name)
+        : Character(std::move(name), 100, 18, 4) {}
+
+    static constexpr int kPowerStrikeCost = 15;
+
+    int mana() const { return mana_; }
+    int potions() const { return potions_; }
+    int gold() const { return gold_; }
+
+    bool canPowerStrike() const { return mana_ >= kPowerStrikeCost; }
+    bool canUsePotion() const { return potions_ > 0 && hp_ < maxHp_; }
+
+    int powerStrike() {
+        mana_ -= kPowerStrikeCost;
+        return rollAttack() * 2;
+    }
+
+    int usePotion() {
+        --potions_;
+        return heal(35);
+    }
+
+    void regenMana() { mana_ = std::min(maxMana_, mana_ + 5); }
+    void restoreMana() { mana_ = maxMana_; }
+
+    // Gold & shop support.
+    void addGold(int amount) { gold_ += amount; }
+    bool spendGold(int amount) {
+        if (gold_ < amount) return false;
+        gold_ -= amount;
+        return true;
+    }
+    void addPotion() { ++potions_; }
+    void increaseMaxMana(int amount) { maxMana_ += amount; mana_ += amount; }
+
+    void printStatus() const {
+        Character::printStatus();
+        std::cout << "  MP " << mana_ << "/" << maxMana_
+                  << "  Potions: " << potions_
+                  << "  Gold: " << gold_;
+    }
+
+    void printStats() const {
+        std::cout << "ATK " << attack_ << "  DEF " << defense_
+                  << "  MaxHP " << maxHp_ << "  MaxMP " << maxMana_ << "\n";
+    }
+
+private:
+    int mana_ = 30;
+    int maxMana_ = 30;
+    int potions_ = 3;
+    int gold_ = 0;
+};
+
+// ---------- Enemy ----------
+
+enum class EnemyAction { Attack, HeavyAttack, Defend };
+
+class Enemy : public Character {
+public:
+    Enemy(std::string name, int hp, int attack, int defense, int goldDrop)
+        : Character(std::move(name), hp, attack, defense), goldDrop_(goldDrop) {}
+
+    // Builds a new enemy whose stats scale with the level. Every 5th is a boss.
+    static Enemy generate(int level) {
+        static const std::vector<std::string> names = {
+            "Goblin Warrior", "Skeleton Archer", "Cave Troll", "Dark Cultist",
+            "Giant Spider", "Orc Brute", "Wraith", "Bandit Chief"};
+
+        bool boss = (level % 5 == 0);
+        double mult = boss ? 1.5 : 1.0;
+
+        std::string name = names[randRange(0, static_cast<int>(names.size()) - 1)];
+        if (boss) name = "BOSS " + name;
+
+        int hp      = static_cast<int>((60 + 15 * level) * mult);
+        int attack  = static_cast<int>((10 + 3 * level) * mult);
+        int defense = static_cast<int>((1 + level / 2) * mult);
+        int gold    = static_cast<int>((randRange(10, 20) + 5 * level) * (boss ? 2.0 : 1.0));
+
+        return Enemy(name, hp, attack, defense, gold);
+    }
+
+    int goldDrop() const { return goldDrop_; }
+
+    // Simple AI: mostly attacks, sometimes heavy attack, sometimes guards.
+    EnemyAction chooseAction() const {
+        int roll = randRange(1, 100);
+        if (roll <= 60) return EnemyAction::Attack;
+        if (roll <= 85) return EnemyAction::HeavyAttack;
+        return EnemyAction::Defend;
+    }
+
+    int rollHeavyAttack() const { return static_cast<int>(rollAttack() * 1.6); }
+
+private:
+    int goldDrop_;
+};
+
+// ---------- Input ----------
+
+int readChoice(int lo, int hi) {
+    int choice;
+    while (true) {
+        std::cout << "> ";
+        if (!(std::cin >> choice)) {
+            if (std::cin.eof()) {
+                std::cout << "\nInput closed. Exiting.\n";
+                std::exit(0);
+            }
+            std::cin.clear();
+            std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+        } else if (choice >= lo && choice <= hi) {
+            return choice;
+        }
+        std::cout << "Please enter a number from " << lo << " to " << hi << ".\n";
+    }
+}
+
+// ---------- Combat turns ----------
+
+void playerTurn(Player& player, Enemy& enemy) {
+    player.startTurn();
+    player.regenMana();
+
+    while (true) {
+        std::cout << "\nYour move:\n"
+                  << "  1) Attack\n"
+                  << "  2) Power Strike (" << Player::kPowerStrikeCost << " MP, double damage)\n"
+                  << "  3) Defend (take half damage next hit)\n"
+                  << "  4) Use Potion (+35 HP)\n";
+        int choice = readChoice(1, 4);
+
+        switch (choice) {
+            case 1: {
+                int dmg = enemy.takeDamage(player.rollAttack());
+                std::cout << player.name() << " attacks " << enemy.name()
+                          << " for " << dmg << " damage!\n";
+                return;
+            }
+            case 2: {
+                if (!player.canPowerStrike()) {
+                    std::cout << "Not enough mana!\n";
+                    break;  // pick again
+                }
+                int dmg = enemy.takeDamage(player.powerStrike());
+                std::cout << player.name() << " unleashes a Power Strike on "
+                          << enemy.name() << " for " << dmg << " damage!\n";
+                return;
+            }
+            case 3:
+                player.defend();
+                std::cout << player.name() << " braces for impact.\n";
+                return;
+            case 4: {
+                if (player.potions() == 0) {
+                    std::cout << "You're out of potions!\n";
+                    break;
+                }
+                if (!player.canUsePotion()) {
+                    std::cout << "You're already at full health!\n";
+                    break;
+                }
+                int healed = player.usePotion();
+                std::cout << player.name() << " drinks a potion and recovers "
+                          << healed << " HP.\n";
+                return;
+            }
+        }
+    }
+}
+
+void enemyTurn(Enemy& enemy, Player& player) {
+    enemy.startTurn();
+
+    switch (enemy.chooseAction()) {
+        case EnemyAction::Attack: {
+            int dmg = player.takeDamage(enemy.rollAttack());
+            std::cout << enemy.name() << " attacks you for " << dmg << " damage!\n";
+            break;
+        }
+        case EnemyAction::HeavyAttack: {
+            int dmg = player.takeDamage(enemy.rollHeavyAttack());
+            std::cout << enemy.name() << " lands a HEAVY attack for "
+                      << dmg << " damage!\n";
+            break;
+        }
+        case EnemyAction::Defend:
+            enemy.defend();
+            std::cout << enemy.name() << " raises its guard.\n";
+            break;
+    }
+}
+
+// Fights one enemy to the death. Returns true if the player won.
+bool runBattle(Player& player, Enemy& enemy) {
+    int round = 1;
+    while (player.isAlive() && enemy.isAlive()) {
+        std::cout << "\n------ Round " << round++ << " ------\n";
+        player.printStatus();
+        std::cout << "\n";
+        enemy.printStatus();
+        std::cout << "\n";
+
+        playerTurn(player, enemy);
+        if (!enemy.isAlive()) break;
+
+        enemyTurn(enemy, player);
+    }
+    return player.isAlive();
+}
+
+// ---------- Shop ----------
+
+// Permanent upgrades get more expensive each time you buy them,
+// so the counters live outside the shop visit.
+struct ShopState {
+    int attackBought = 0;
+    int defenseBought = 0;
+    int vitalityBought = 0;
+    int manaBought = 0;
+
+    int potionPrice() const { return 25; }
+    int fullHealPrice() const { return 40; }
+    int attackPrice() const { return 50 + 20 * attackBought; }
+    int defensePrice() const { return 45 + 20 * defenseBought; }
+    int vitalityPrice() const { return 40 + 15 * vitalityBought; }
+    int manaPrice() const { return 30 + 10 * manaBought; }
+};
+
+void runShop(Player& player, ShopState& shop) {
+    std::cout << "\n==============================\n"
+              << "        WANDERING SHOP\n"
+              << "==============================\n";
+
+    while (true) {
+        std::cout << "\nGold: " << player.gold() << "   ";
+        player.printStats();
+        player.printStatus();
+        std::cout << "\n\n"
+                  << "  1) Potion (+1)               " << shop.potionPrice()   << "g\n"
+                  << "  2) Full Heal                 " << shop.fullHealPrice() << "g\n"
+                  << "  3) Sharpen Weapon (+3 ATK)   " << shop.attackPrice()   << "g\n"
+                  << "  4) Reinforce Armor (+2 DEF)  " << shop.defensePrice()  << "g\n"
+                  << "  5) Vitality (+20 Max HP)     " << shop.vitalityPrice() << "g\n"
+                  << "  6) Mana Crystal (+10 Max MP) " << shop.manaPrice()     << "g\n"
+                  << "  7) Leave and fight the next enemy\n";
+
+        int choice = readChoice(1, 7);
+        if (choice == 7) return;
+
+        int price = 0;
+        switch (choice) {
+            case 1: price = shop.potionPrice();   break;
+            case 2: price = shop.fullHealPrice(); break;
+            case 3: price = shop.attackPrice();   break;
+            case 4: price = shop.defensePrice();  break;
+            case 5: price = shop.vitalityPrice(); break;
+            case 6: price = shop.manaPrice();     break;
+        }
+
+        if (choice == 2 && player.hp() == player.maxHp()) {
+            std::cout << "You're already at full health!\n";
+            continue;
+        }
+        if (!player.spendGold(price)) {
+            std::cout << "Not enough gold!\n";
+            continue;
+        }
+
+        switch (choice) {
+            case 1:
+                player.addPotion();
+                std::cout << "You bought a potion.\n";
+                break;
+            case 2:
+                player.heal(player.maxHp());
+                std::cout << "You feel fully restored.\n";
+                break;
+            case 3:
+                player.increaseAttack(3);
+                ++shop.attackBought;
+                std::cout << "Your weapon gleams. ATK is now " << player.attackStat() << ".\n";
+                break;
+            case 4:
+                player.increaseDefense(2);
+                ++shop.defenseBought;
+                std::cout << "Your armor feels sturdier. DEF is now " << player.defenseStat() << ".\n";
+                break;
+            case 5:
+                player.increaseMaxHp(20);
+                ++shop.vitalityBought;
+                std::cout << "You feel hardier. Max HP is now " << player.maxHp() << ".\n";
+                break;
+            case 6:
+                player.increaseMaxMana(10);
+                ++shop.manaBought;
+                std::cout << "Your mana pool grows.\n";
+                break;
+        }
+    }
+}
+
+// ---------- Main ----------
+
+int main() {
+    std::cout << "=== Endless Turn-Based Combat ===\n";
+    std::cout << "Enter your hero's name: ";
+    std::string name;
+    std::getline(std::cin, name);
+    if (name.empty()) name = "Hero";
+
+    Player player(name);
+    ShopState shop;
+
+    int level = 1;
+    int defeated = 0;
+    int totalGold = 0;
+
+    while (player.isAlive()) {
+        Enemy enemy = Enemy::generate(level);
+        std::cout << "\n##############################\n"
+                  << "Enemy #" << level << ": a wild " << enemy.name() << " appears!\n"
+                  << "##############################\n";
+
+        if (!runBattle(player, enemy)) break;
+
+        int gold = enemy.goldDrop();
+        player.addGold(gold);
+        totalGold += gold;
+        ++defeated;
+        ++level;
+        player.restoreMana();
+
+        std::cout << "\n" << enemy.name() << " is defeated! It drops " << gold << " gold.\n"
+                  << "Your mana is restored.\n";
+
+        runShop(player, shop);
+    }
+
+    std::cout << "\n==============================\n"
+              << "Defeat... " << player.name() << " has fallen.\n"
+              << "Enemies defeated: " << defeated << "\n"
+              << "Total gold earned: " << totalGold << "\n"
+              << "==============================\n";
+    return 0;
+}
