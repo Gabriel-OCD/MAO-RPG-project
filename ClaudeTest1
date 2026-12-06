@@ -1,0 +1,260 @@
+// Turn-based combat: one player vs one enemy.
+// Build: g++ -std=c++17 -Wall -Wextra -o combat turn_based_combat.cpp
+// Run:   ./combat
+
+#include <algorithm>
+#include <iostream>
+#include <limits>
+#include <random>
+#include <string>
+
+
+// ---------- Helpers ----------
+
+int randRange(int lo, int hi) {
+    static std::mt19937 gen{std::random_device{}()};
+    return std::uniform_int_distribution<int>(lo, hi)(gen);
+}
+
+// ---------- Base character ----------
+
+class Character {
+public:
+    Character(std::string name, int hp, int attack, int defense)
+        : name_(std::move(name)), hp_(hp), maxHp_(hp),
+          attack_(attack), defense_(defense) {}
+    virtual ~Character() = default;
+
+    const std::string& name() const { return name_; }
+    int hp() const { return hp_; }
+    int maxHp() const { return maxHp_; }
+    bool isAlive() const { return hp_ > 0; }
+
+    void startTurn() { defending_ = false; }
+    void defend() { defending_ = true; }
+
+    // Rolls damage for a normal hit (attack +/- 20%).
+    int rollAttack() const {
+        int variance = std::max(1, attack_ / 5);
+        return attack_ + randRange(-variance, variance);
+    }
+
+    // Applies defense (and guard stance) then returns the damage actually taken.
+    int takeDamage(int raw) {
+        int dmg = std::max(1, raw - defense_);
+        if (defending_) dmg = std::max(1, dmg / 2);
+        hp_ = std::max(0, hp_ - dmg);
+        return dmg;
+    }
+
+    int heal(int amount) {
+        int before = hp_;
+        hp_ = std::min(maxHp_, hp_ + amount);
+        return hp_ - before;
+    }
+
+    void printStatus() const {
+        const int barWidth = 20;
+        int filled = (hp_ * barWidth) / maxHp_;
+        std::cout << name_ << " [" << std::string(filled, '#')
+                  << std::string(barWidth - filled, '-') << "] "
+                  << hp_ << "/" << maxHp_ << " HP";
+    }
+
+protected:
+    std::string name_;
+    int hp_, maxHp_;
+    int attack_, defense_;
+    bool defending_ = false;
+};
+
+// ---------- Player ----------
+
+class Player : public Character {
+public:
+    Player(std::string name)
+        : Character(std::move(name), 100, 18, 4) {}
+
+    int mana() const { return mana_; }
+    int potions() const { return potions_; }
+
+    static constexpr int kPowerStrikeCost = 15;
+
+    bool canPowerStrike() const { return mana_ >= kPowerStrikeCost; }
+    bool canUsePotion() const { return potions_ > 0 && hp_ < maxHp_; }
+
+    int powerStrike() {
+        mana_ -= kPowerStrikeCost;
+        return rollAttack() * 2;
+    }
+
+    int usePotion() {
+        --potions_;
+        return heal(35);
+    }
+
+    void regenMana() { mana_ = std::min(maxMana_, mana_ + 5); }
+
+    void printStatus() const {
+        Character::printStatus();
+        std::cout << "  MP " << mana_ << "/" << maxMana_
+                  << "  Potions: " << potions_;
+    }
+
+private:
+    int mana_ = 30;
+    int maxMana_ = 30;
+    int potions_ = 3;
+};
+
+// ---------- Enemy ----------
+
+enum class EnemyAction { Attack, HeavyAttack, Defend };
+
+class Enemy : public Character {
+public:
+    Enemy(std::string name)
+        : Character(std::move(name), 80, 14, 2) {}
+
+    // Simple AI: mostly attacks, sometimes heavy attack, sometimes guards.
+    EnemyAction chooseAction() const {
+        int roll = randRange(1, 100);
+        if (roll <= 60) return EnemyAction::Attack;
+        if (roll <= 85) return EnemyAction::HeavyAttack;
+        return EnemyAction::Defend;
+    }
+
+    int rollHeavyAttack() const { return static_cast<int>(rollAttack() * 1.6); }
+};
+
+// ---------- Input ----------
+
+int readChoice(int lo, int hi) {
+    int choice;
+    while (true) {
+        std::cout << "> ";
+        if (!(std::cin >> choice)) {
+            if (std::cin.eof()) {
+                std::cout << "\nInput closed. Exiting.\n";
+                std::exit(0);
+            }
+            std::cin.clear();
+            std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+        } else if (choice >= lo && choice <= hi) {
+            return choice;
+        }
+        std::cout << "Please enter a number from " << lo << " to " << hi << ".\n";
+    }
+}
+
+// ---------- Turns ----------
+
+void playerTurn(Player& player, Enemy& enemy) {
+    player.startTurn();
+    player.regenMana();
+
+    while (true) {
+        std::cout << "\nYour move:\n"
+                  << "  1) Attack\n"
+                  << "  2) Power Strike (" << Player::kPowerStrikeCost << " MP, double damage)\n"
+                  << "  3) Defend (take half damage next hit)\n"
+                  << "  4) Use Potion (+35 HP)\n";
+        int choice = readChoice(1, 4);
+
+        switch (choice) {
+            case 1: {
+                int dmg = enemy.takeDamage(player.rollAttack());
+                std::cout << player.name() << " attacks " << enemy.name()
+                          << " for " << dmg << " damage!\n";
+                return;
+            }
+            case 2: {
+                if (!player.canPowerStrike()) {
+                    std::cout << "Not enough mana!\n";
+                    break;  // pick again
+                }
+                int dmg = enemy.takeDamage(player.powerStrike());
+                std::cout << player.name() << " unleashes a Power Strike on "
+                          << enemy.name() << " for " << dmg << " damage!\n";
+                return;
+            }
+            case 3:
+                player.defend();
+                std::cout << player.name() << " braces for impact.\n";
+                return;
+            case 4: {
+                if (player.potions() == 0) {
+                    std::cout << "You're out of potions!\n";
+                    break;
+                }
+                if (!player.canUsePotion()) {
+                    std::cout << "You're already at full health!\n";
+                    break;
+                }
+                int healed = player.usePotion();
+                std::cout << player.name() << " drinks a potion and recovers "
+                          << healed << " HP.\n";
+                return;
+            }
+        }
+    }
+}
+
+void enemyTurn(Enemy& enemy, Player& player) {
+    enemy.startTurn();
+
+    switch (enemy.chooseAction()) {
+        case EnemyAction::Attack: {
+            int dmg = player.takeDamage(enemy.rollAttack());
+            std::cout << enemy.name() << " attacks you for " << dmg << " damage!\n";
+            break;
+        }
+        case EnemyAction::HeavyAttack: {
+            int dmg = player.takeDamage(enemy.rollHeavyAttack());
+            std::cout << enemy.name() << " lands a HEAVY attack for "
+                      << dmg << " damage!\n";
+            break;
+        }
+        case EnemyAction::Defend:
+            enemy.defend();
+            std::cout << enemy.name() << " raises its guard.\n";
+            break;
+    }
+}
+
+// ---------- Main ----------
+
+int main() {
+    std::cout << "=== Turn-Based Combat ===\n";
+    std::cout << "Enter your hero's name: ";
+    std::string name;
+    std::getline(std::cin, name);
+    if (name.empty()) name = "Hero";
+
+    Player player(name);
+    Enemy enemy("Goblin Warrior");
+
+    std::cout << "\nA wild " << enemy.name() << " appears!\n";
+
+    int round = 1;
+    while (player.isAlive() && enemy.isAlive()) {
+        std::cout << "\n------ Round " << round++ << " ------\n";
+        player.printStatus();
+        std::cout << "\n";
+        enemy.printStatus();
+        std::cout << "\n";
+
+        playerTurn(player, enemy);
+        if (!enemy.isAlive()) break;
+
+        enemyTurn(enemy, player);
+    }
+
+    std::cout << "\n==============================\n";
+    if (player.isAlive()) {
+        std::cout << "Victory! " << enemy.name() << " has been defeated.\n";
+    } else {
+        std::cout << "Defeat... " << player.name() << " has fallen.\n";
+    }
+    return 0;
+}
