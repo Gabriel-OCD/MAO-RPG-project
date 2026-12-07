@@ -2,7 +2,6 @@
 // Team MAO
 // 28/10/2026
 #include "RPG.h"
-#include "enemy.h"
 #include <iostream>
 #include <fstream>
 #include <string>
@@ -77,7 +76,6 @@ void RPG::travelMenu()
 }
 RPG::RPG()
 {
-    cout << "default constructor" << endl;
 }
 void RPG::ClassSelect()
 {
@@ -113,7 +111,7 @@ void RPG::ClassSelect()
             Class = "Mage";
             upStr(2);
             upDex(2);
-            upCon(53);
+            upCon(5);
             upCast(9);
             upMana(9);
         }
@@ -133,20 +131,8 @@ void RPG::ClassSelect()
         }
     }
 }
-/*
-void RPG::swing()
-{
-    cout<< "You swing you sword. "<< endl;
-    takeDamage();
-}
-*/
 void RPG::upgrade()
 {
-}
-void RPG::getHurt(int oof)
-{
-    HP = HP - oof;
-    cout<< "Tou have taken "<< oof<< " damage."<< endl;
 }
 void RPG::Menu()
 {
