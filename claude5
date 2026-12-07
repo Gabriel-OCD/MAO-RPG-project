@@ -1,0 +1,1027 @@
+// Turn-based RPG: pick a class, start in a village (shop/tavern), fight in a forest or caves.
+// Build: g++ -std=c++17 -Wall -Wextra -o combat turn_based_combat.cpp
+// Run:   ./combat
+
+#include <algorithm>
+#include <cstdlib>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <random>
+#include <string>
+#include <vector>
+
+// ---------- Helpers ----------
+
+int randRange(int lo, int hi) {
+    static std::mt19937 gen{std::random_device{}()};
+    return std::uniform_int_distribution<int>(lo, hi)(gen);
+}
+
+int readChoice(int lo, int hi) {
+    int choice;
+    while (true) {
+        std::cout << "> ";
+        if (!(std::cin >> choice)) {
+            if (std::cin.eof()) {
+                std::cout << "\nInput closed. Exiting.\n";
+                std::exit(0);
+            }
+            std::cin.clear();
+            std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+        } else if (choice >= lo && choice <= hi) {
+            return choice;
+        }
+        std::cout << "Please enter a number from " << lo << " to " << hi << ".\n";
+    }
+}
+
+// ---------- Character base ----------
+
+class Character {
+public:
+    Character(std::string name, int hp, int attack, int defense)
+        : name_(std::move(name)), hp_(hp), maxHp_(hp),
+          attack_(attack), defense_(defense) {}
+    virtual ~Character() = default;
+
+    const std::string& name() const { return name_; }
+    int hp() const { return hp_; }
+    int maxHp() const { return maxHp_; }
+    int attackStat() const { return attack_; }
+    int defenseStat() const { return defense_; }
+    double damageMult() const { return damageMult_; }
+    bool isAlive() const { return hp_ > 0; }
+
+    // Called at the start of this character's own turn.
+    void startTurn() { defending_ = false; evading_ = false; }
+    void defend() { defending_ = true; }
+
+    // Rolls damage for a normal hit (attack +/- 20%) scaled by weapon multiplier.
+    int rollAttack() const {
+        int variance = std::max(1, attack_ / 5);
+        int base = attack_ + randRange(-variance, variance);
+        return std::max(1, static_cast<int>(base * damageMult_));
+    }
+
+    // Applies defense (unless pierce) and guard stance; returns damage taken.
+    int takeDamage(int raw, bool pierce = false) {
+        int dmg = pierce ? std::max(1, raw) : std::max(1, raw - defense_);
+        if (defending_) dmg = std::max(1, dmg / 2);
+        hp_ = std::max(0, hp_ - dmg);
+        return dmg;
+    }
+
+    int heal(int amount) {
+        int before = hp_;
+        hp_ = std::min(maxHp_, hp_ + amount);
+        return hp_ - before;
+    }
+
+    // Status effects.
+    void stun() { stunned_ = true; }
+    bool consumeStun() {
+        if (!stunned_) return false;
+        stunned_ = false;
+        return true;
+    }
+    void poison(int dmgPerTurn, int turns) {
+        poisonDmg_ = std::max(dmgPerTurn, poisonTurns_ > 0 ? poisonDmg_ : 0);
+        poisonTurns_ = turns;
+    }
+    // Deals poison damage for this turn; returns the amount (0 if not poisoned).
+    int tickPoison() {
+        if (poisonTurns_ <= 0) return 0;
+        --poisonTurns_;
+        hp_ = std::max(0, hp_ - poisonDmg_);
+        return poisonDmg_;
+    }
+    void evade() { evading_ = true; }
+    bool tryEvade() {
+        if (!evading_) return false;
+        evading_ = false;
+        return true;
+    }
+
+    // Permanent upgrades (used by the shop).
+    void increaseAttack(int amount) { attack_ += amount; }
+    void increaseDefense(int amount) { defense_ += amount; }
+    void increaseMaxHp(int amount) { maxHp_ += amount; hp_ += amount; }
+    void setDamageMult(double mult) { damageMult_ = mult; }
+
+    void printStatus() const {
+        const int barWidth = 20;
+        int filled = (hp_ * barWidth) / maxHp_;
+        std::cout << name_ << " [" << std::string(filled, '#')
+                  << std::string(barWidth - filled, '-') << "] "
+                  << hp_ << "/" << maxHp_ << " HP";
+        if (poisonTurns_ > 0) std::cout << " (poisoned)";
+        if (stunned_) std::cout << " (stunned)";
+    }
+
+protected:
+    std::string name_;
+    int hp_, maxHp_;
+    int attack_, defense_;
+    double damageMult_ = 1.0;
+    bool defending_ = false;
+    bool evading_ = false;
+    bool stunned_ = false;
+    int poisonTurns_ = 0;
+    int poisonDmg_ = 0;
+};
+
+// ---------- Classes & abilities ----------
+
+enum class PlayerClass { Fighter, Tank, Assassin, Mage, Paladin };
+
+enum class AbilityId {
+    PowerStrike, ShieldBash,            // Fighter, Tank
+    Backstab, PoisonDart, ShadowStep,   // Assassin spells
+    Fireball, FrostBolt, Mend,          // Mage spells
+    Smite, HolyLight                    // Paladin spells
+};
+
+struct Ability {
+    AbilityId id;
+    std::string name;
+    int cost;
+    std::string desc;
+};
+
+struct ClassDef {
+    PlayerClass type;
+    std::string name;
+    std::string blurb;
+    std::string resource;  // what abilities cost
+    int hp, attack, defense;
+    int mana, manaRegen;
+    int critChance;        // % chance for basic attacks to deal double damage
+    std::vector<Ability> abilities;
+};
+
+std::vector<ClassDef> allClasses() {
+    return {
+        {PlayerClass::Fighter, "Fighter", "Balanced warrior with strong, reliable damage.",
+         "Stamina", 110, 18, 4, 30, 5, 10,
+         {{AbilityId::PowerStrike, "Power Strike", 15, "A mighty blow for double damage"}}},
+
+        {PlayerClass::Tank, "Tank", "Heavily armored and hard to kill, but hits softly.",
+         "Stamina", 140, 13, 8, 30, 5, 5,
+         {{AbilityId::ShieldBash, "Shield Bash", 12, "Slam your shield; 60% chance to stun"}}},
+
+        {PlayerClass::Assassin, "Assassin", "Fragile and fast, with crits, poison and evasion.",
+         "Energy", 85, 17, 2, 40, 6, 25,
+         {{AbilityId::Backstab, "Backstab", 12, "Strike a weak point, ignores armor"},
+          {AbilityId::PoisonDart, "Poison Dart", 10, "Light hit plus poison for 3 turns"},
+          {AbilityId::ShadowStep, "Shadow Step", 14, "Vanish and dodge the next attack"}}},
+
+        {PlayerClass::Mage, "Mage", "Frail spellcaster with powerful magic and a deep mana pool.",
+         "Mana", 80, 14, 2, 50, 8, 5,
+         {{AbilityId::Fireball, "Fireball", 20, "Massive fire damage, ignores armor"},
+          {AbilityId::FrostBolt, "Frost Bolt", 12, "Ice damage, 50% chance to freeze"},
+          {AbilityId::Mend, "Mend", 15, "Heal 30 HP"}}},
+
+        {PlayerClass::Paladin, "Paladin", "Holy knight blending sturdy armor with radiant magic.",
+         "Faith", 125, 15, 6, 35, 6, 8,
+         {{AbilityId::Smite, "Smite", 14, "Radiant strike for 1.7x damage, ignores armor"},
+          {AbilityId::HolyLight, "Holy Light", 16, "Restore 25 HP with divine warmth"}}},
+    };
+}
+
+// ---------- Player ----------
+
+class Player : public Character {
+public:
+    Player(std::string name, const ClassDef& def)
+        : Character(std::move(name), def.hp, def.attack, def.defense),
+          def_(def), mana_(def.mana), maxMana_(def.mana) {}
+
+    const std::string& className() const { return def_.name; }
+    const std::string& resource() const { return def_.resource; }
+    const std::vector<Ability>& abilities() const { return def_.abilities; }
+
+    int potions() const { return potions_; }
+    int gold() const { return gold_; }
+
+    // Experience & levelling.
+    static constexpr int kStatPointsPerLevel = 3;
+    int level() const { return level_; }
+    int xp() const { return xp_; }
+    int xpToNext() const { return 40 + 20 * level_; }
+    int statPoints() const { return statPoints_; }
+
+    // Adds XP and levels up as many times as needed. Returns levels gained.
+    int addXp(int amount) {
+        xp_ += amount;
+        int gained = 0;
+        while (xp_ >= xpToNext()) {
+            xp_ -= xpToNext();
+            ++level_;
+            statPoints_ += kStatPointsPerLevel;
+            ++gained;
+        }
+        return gained;
+    }
+    bool spendStatPoint() {
+        if (statPoints_ <= 0) return false;
+        --statPoints_;
+        return true;
+    }
+
+    // Basic attack with the class's crit chance.
+    int basicAttack(bool& crit) const {
+        int dmg = rollAttack();
+        crit = randRange(1, 100) <= def_.critChance;
+        return crit ? dmg * 2 : dmg;
+    }
+
+    bool canAfford(int cost) const { return mana_ >= cost; }
+    void spendMana(int cost) { mana_ -= cost; }
+    void regenMana() { mana_ = std::min(maxMana_, mana_ + def_.manaRegen); }
+    void restoreMana() { mana_ = maxMana_; }
+    void increaseMaxMana(int amount) { maxMana_ += amount; mana_ += amount; }
+
+    bool canUsePotion() const { return potions_ > 0 && hp_ < maxHp_; }
+    int usePotion() {
+        --potions_;
+        return heal(35);
+    }
+    void addPotion() { ++potions_; }
+
+    void addGold(int amount) { gold_ += amount; }
+    bool spendGold(int amount) {
+        if (gold_ < amount) return false;
+        gold_ -= amount;
+        return true;
+    }
+
+    void printStatus() const {
+        Character::printStatus();
+        std::cout << "  " << def_.resource << " " << mana_ << "/" << maxMana_
+                  << "  Potions: " << potions_
+                  << "  Gold: " << gold_
+                  << "  Lv " << level_ << " (" << xp_ << "/" << xpToNext() << " XP)";
+        if (statPoints_ > 0) std::cout << "  [" << statPoints_ << " stat pts]";
+    }
+
+    void printStats() const {
+        std::cout << def_.name << " Lv " << level_ << " (" << xp_ << "/" << xpToNext() << " XP)"
+                  << "  ATK " << attack_
+                  << " (" << std::fixed << std::setprecision(2) << damageMult_ << "x DMG)"
+                  << "  DEF " << defense_
+                  << "  Max HP " << maxHp_ << "  Max " << def_.resource << " " << maxMana_
+                  << "  Unspent points: " << statPoints_ << "\n";
+    }
+
+private:
+    ClassDef def_;
+    int mana_;
+    int maxMana_;
+    int potions_ = 3;
+    int gold_ = 0;
+    int level_ = 1;
+    int xp_ = 0;
+    int statPoints_ = 0;
+};
+
+// ---------- Enemy ----------
+
+enum class EnemyAction { Attack, HeavyAttack, Defend };
+
+class Enemy : public Character {
+public:
+    Enemy(std::string name, int hp, int attack, int defense, int goldDrop, int xpDrop)
+        : Character(std::move(name), hp, attack, defense),
+          goldDrop_(goldDrop), xpDrop_(xpDrop) {}
+
+    // Builds a forest enemy whose stats scale with the level. Every 5th is a boss.
+    static Enemy generate(int level) {
+        static const std::vector<std::string> names = {
+            "Forest Goblin", "Dire Wolf", "Giant Spider", "Bandit Poacher",
+            "Angry Treant", "Orc Brute", "Forest Wraith", "Dark Elf Ranger"};
+
+        bool boss = (level % 5 == 0);
+        double mult = boss ? 1.5 : 1.0;
+
+        std::string name = names[randRange(0, static_cast<int>(names.size()) - 1)];
+        if (boss) name = "BOSS " + name;
+
+        int hp      = static_cast<int>((60 + 15 * level) * mult);
+        int attack  = static_cast<int>((10 + 3 * level) * mult);
+        int defense = static_cast<int>((1 + level / 2) * mult);
+        int gold    = static_cast<int>((randRange(10, 20) + 5 * level) * (boss ? 2.0 : 1.0));
+        int xp      = static_cast<int>((15 + 8 * level) * (boss ? 2.0 : 1.0));
+
+        return Enemy(name, hp, attack, defense, gold, xp);
+    }
+
+    // Builds a mid-game cave troll. Moderately tough with high HP, not overwhelming.
+    static Enemy generateCaveTroll(int caveWave) {
+        static const std::vector<std::string> trollNames = {
+            "Cave Troll", "Mossback Troll", "Stoneclub Troll", "Deep Troll", "Barrow Troll"};
+
+        bool boss = (caveWave % 5 == 0);
+        double mult = boss ? 1.35 : 1.0;
+
+        std::string name = trollNames[randRange(0, static_cast<int>(trollNames.size()) - 1)];
+        if (boss) name = "BOSS " + name + " Chieftain";
+
+        // Mid-game tuning: sits around forest waves 4-8 in difficulty.
+        int hp      = static_cast<int>((115 + 14 * caveWave) * mult);
+        int attack  = static_cast<int>((17 + 2 * caveWave) * mult);
+        int defense = static_cast<int>((3 + caveWave / 3) * mult);
+        int gold    = static_cast<int>((randRange(22, 35) + 6 * caveWave) * (boss ? 1.8 : 1.0));
+        int xp      = static_cast<int>((30 + 9 * caveWave) * (boss ? 1.8 : 1.0));
+
+        return Enemy(name, hp, attack, defense, gold, xp);
+    }
+
+    int goldDrop() const { return goldDrop_; }
+    int xpDrop() const { return xpDrop_; }
+
+    // Simple AI: mostly attacks, sometimes heavy attack, sometimes guards.
+    EnemyAction chooseAction() const {
+        int roll = randRange(1, 100);
+        if (roll <= 60) return EnemyAction::Attack;
+        if (roll <= 85) return EnemyAction::HeavyAttack;
+        return EnemyAction::Defend;
+    }
+
+    int rollHeavyAttack() const { return static_cast<int>(rollAttack() * 1.6); }
+
+private:
+    int goldDrop_;
+    int xpDrop_;
+};
+
+// ---------- Abilities in combat ----------
+
+// Returns true if the ability was used (and so the turn is spent).
+bool castAbility(Player& player, Enemy& enemy, const Ability& a) {
+    if (!player.canAfford(a.cost)) {
+        std::cout << "Not enough " << player.resource() << "!\n";
+        return false;
+    }
+
+    switch (a.id) {
+        case AbilityId::PowerStrike: {
+            player.spendMana(a.cost);
+            int dmg = enemy.takeDamage(static_cast<int>(player.rollAttack() * 2.0));
+            std::cout << player.name() << " unleashes a Power Strike on "
+                      << enemy.name() << " for " << dmg << " damage!\n";
+            return true;
+        }
+        case AbilityId::ShieldBash: {
+            player.spendMana(a.cost);
+            int dmg = enemy.takeDamage(static_cast<int>(player.rollAttack() * 1.2));
+            std::cout << player.name() << " bashes " << enemy.name()
+                      << " with a shield for " << dmg << " damage!\n";
+            if (enemy.isAlive() && randRange(1, 100) <= 60) {
+                enemy.stun();
+                std::cout << enemy.name() << " is stunned!\n";
+            }
+            return true;
+        }
+        case AbilityId::Backstab: {
+            player.spendMana(a.cost);
+            int dmg = enemy.takeDamage(static_cast<int>(player.rollAttack() * 1.6), true);
+            std::cout << player.name() << " backstabs " << enemy.name()
+                      << " for " << dmg << " damage (ignores armor)!\n";
+            return true;
+        }
+        case AbilityId::PoisonDart: {
+            player.spendMana(a.cost);
+            int dmg = enemy.takeDamage(static_cast<int>(player.rollAttack() * 0.7));
+            std::cout << "A poison dart hits " << enemy.name() << " for " << dmg << " damage!\n";
+            if (enemy.isAlive()) {
+                int tick = std::max(3, player.attackStat() / 4);
+                enemy.poison(tick, 3);
+                std::cout << enemy.name() << " is poisoned (" << tick << " damage per turn, 3 turns).\n";
+            }
+            return true;
+        }
+        case AbilityId::ShadowStep: {
+            player.spendMana(a.cost);
+            player.evade();
+            std::cout << player.name() << " melts into the shadows, ready to dodge.\n";
+            return true;
+        }
+        case AbilityId::Fireball: {
+            player.spendMana(a.cost);
+            int dmg = enemy.takeDamage(static_cast<int>(player.rollAttack() * 2.4), true);
+            std::cout << player.name() << " hurls a Fireball at " << enemy.name()
+                      << " for " << dmg << " damage (ignores armor)!\n";
+            return true;
+        }
+        case AbilityId::FrostBolt: {
+            player.spendMana(a.cost);
+            int dmg = enemy.takeDamage(static_cast<int>(player.rollAttack() * 1.2), true);
+            std::cout << "A Frost Bolt strikes " << enemy.name() << " for " << dmg << " damage!\n";
+            if (enemy.isAlive() && randRange(1, 100) <= 50) {
+                enemy.stun();
+                std::cout << enemy.name() << " is frozen solid!\n";
+            }
+            return true;
+        }
+        case AbilityId::Mend: {
+            if (player.hp() == player.maxHp()) {
+                std::cout << "You're already at full health!\n";
+                return false;
+            }
+            player.spendMana(a.cost);
+            int healed = player.heal(30);
+            std::cout << player.name() << " casts Mend and recovers " << healed << " HP.\n";
+            return true;
+        }
+        case AbilityId::Smite: {
+            player.spendMana(a.cost);
+            int dmg = enemy.takeDamage(static_cast<int>(player.rollAttack() * 1.7), true);
+            std::cout << player.name() << " calls down Smite on " << enemy.name()
+                      << " for " << dmg << " radiant damage (ignores armor)!\n";
+            return true;
+        }
+        case AbilityId::HolyLight: {
+            if (player.hp() == player.maxHp()) {
+                std::cout << "You're already at full health!\n";
+                return false;
+            }
+            player.spendMana(a.cost);
+            int healed = player.heal(25);
+            std::cout << player.name() << " invokes Holy Light and recovers " << healed << " HP.\n";
+            return true;
+        }
+    }
+    return false;
+}
+
+// ---------- Combat turns ----------
+
+void playerTurn(Player& player, Enemy& enemy) {
+    player.startTurn();
+    player.regenMana();
+
+    const auto& abilities = player.abilities();
+    const int n = static_cast<int>(abilities.size());
+    const int defendChoice = n + 2;
+    const int potionChoice = n + 3;
+
+    while (true) {
+        std::cout << "\nYour move:\n  1) Attack\n";
+        for (int i = 0; i < n; ++i) {
+            std::cout << "  " << (i + 2) << ") " << abilities[i].name
+                      << " (" << abilities[i].cost << " " << player.resource() << ") - "
+                      << abilities[i].desc << "\n";
+        }
+        std::cout << "  " << defendChoice << ") Defend (take half damage next hit)\n"
+                  << "  " << potionChoice << ") Use Potion (+35 HP)\n";
+
+        int choice = readChoice(1, potionChoice);
+
+        if (choice == 1) {
+            bool crit = false;
+            int dmg = enemy.takeDamage(player.basicAttack(crit));
+            std::cout << player.name() << " attacks " << enemy.name()
+                      << " for " << dmg << " damage" << (crit ? " (CRITICAL HIT)!" : "!") << "\n";
+            return;
+        }
+        if (choice <= n + 1) {
+            if (castAbility(player, enemy, abilities[choice - 2])) return;
+            continue;  // couldn't cast; pick again
+        }
+        if (choice == defendChoice) {
+            player.defend();
+            std::cout << player.name() << " braces for impact.\n";
+            return;
+        }
+        // Potion
+        if (player.potions() == 0) {
+            std::cout << "You're out of potions!\n";
+            continue;
+        }
+        if (!player.canUsePotion()) {
+            std::cout << "You're already at full health!\n";
+            continue;
+        }
+        int healed = player.usePotion();
+        std::cout << player.name() << " drinks a potion and recovers " << healed << " HP.\n";
+        return;
+    }
+}
+
+void enemyTurn(Enemy& enemy, Player& player) {
+    enemy.startTurn();
+
+    int poisonDmg = enemy.tickPoison();
+    if (poisonDmg > 0) {
+        std::cout << enemy.name() << " suffers " << poisonDmg << " poison damage.\n";
+        if (!enemy.isAlive()) return;
+    }
+
+    if (enemy.consumeStun()) {
+        std::cout << enemy.name() << " is stunned and can't act!\n";
+        return;
+    }
+
+    EnemyAction action = enemy.chooseAction();
+    if (action != EnemyAction::Defend && player.tryEvade()) {
+        std::cout << player.name() << " slips away from " << enemy.name() << "'s attack!\n";
+        return;
+    }
+
+    switch (action) {
+        case EnemyAction::Attack: {
+            int dmg = player.takeDamage(enemy.rollAttack());
+            std::cout << enemy.name() << " attacks you for " << dmg << " damage!\n";
+            break;
+        }
+        case EnemyAction::HeavyAttack: {
+            int dmg = player.takeDamage(enemy.rollHeavyAttack());
+            std::cout << enemy.name() << " lands a HEAVY attack for " << dmg << " damage!\n";
+            break;
+        }
+        case EnemyAction::Defend:
+            enemy.defend();
+            std::cout << enemy.name() << " raises its guard.\n";
+            break;
+    }
+}
+
+// Fights one enemy to the death. Returns true if the player won.
+bool runBattle(Player& player, Enemy& enemy) {
+    int round = 1;
+    while (player.isAlive() && enemy.isAlive()) {
+        std::cout << "\n------ Round " << round++ << " ------\n";
+        player.printStatus();
+        std::cout << "\n";
+        enemy.printStatus();
+        std::cout << "\n";
+
+        playerTurn(player, enemy);
+        if (!enemy.isAlive()) break;
+
+        enemyTurn(enemy, player);
+    }
+    return player.isAlive();
+}
+
+// ---------- Village: shop & tavern ----------
+
+// Permanent upgrades get more expensive each time you buy them.
+// Weapon tiers apply pure damage scalar multipliers.
+struct ShopState {
+    int attackBought = 0;
+    int defenseBought = 0;
+    int vitalityBought = 0;
+    int manaBought = 0;
+    int weaponTier = 0;  // 0 = none, 1 = 1.2x, 2 = 1.45x, 3 = 1.75x
+
+    int potionPrice() const { return 25; }
+    int fullHealPrice() const { return 40; }
+    int attackPrice() const { return 50 + 20 * attackBought; }
+    int defensePrice() const { return 45 + 20 * defenseBought; }
+    int vitalityPrice() const { return 40 + 15 * vitalityBought; }
+    int manaPrice() const { return 30 + 10 * manaBought; }
+
+    int weaponPrice() const {
+        if (weaponTier == 0) return 75;
+        if (weaponTier == 1) return 140;
+        if (weaponTier == 2) return 240;
+        return 0;
+    }
+
+    double nextWeaponMult() const {
+        if (weaponTier == 0) return 1.20;
+        if (weaponTier == 1) return 1.45;
+        if (weaponTier == 2) return 1.75;
+        return 1.75;
+    }
+
+    std::string nextWeaponLabel() const {
+        if (weaponTier == 0) return "Iron Edge (1.20x DMG scalar)";
+        if (weaponTier == 1) return "Steel Forging (1.45x DMG scalar)";
+        if (weaponTier == 2) return "Mythril Tempering (1.75x DMG scalar)";
+        return "Weapon Mastered (1.75x MAX)";
+    }
+};
+
+void runShop(Player& player, ShopState& shop) {
+    std::cout << "\n==============================\n"
+              << "    OAKHAVEN GENERAL STORE\n"
+              << "==============================\n"
+              << "\"Welcome, traveler! Take a look.\"\n";
+
+    while (true) {
+        std::cout << "\n";
+        player.printStats();
+        player.printStatus();
+        std::cout << "\n\n"
+                  << "  1) Potion (+1)                          " << shop.potionPrice()   << "g\n"
+                  << "  2) Full Heal                            " << shop.fullHealPrice() << "g\n"
+                  << "  3) Sharpen Weapon (+3 ATK)              " << shop.attackPrice()   << "g\n"
+                  << "  4) Reinforce Armor (+2 DEF)             " << shop.defensePrice()  << "g\n"
+                  << "  5) Vitality (+20 Max HP)                " << shop.vitalityPrice() << "g\n"
+                  << "  6) Focus Crystal (+10 Max " << player.resource() << ")"
+                  << std::string(std::max<int>(0, 11 - static_cast<int>(player.resource().size())), ' ')
+                  << shop.manaPrice() << "g\n"
+                  << "  7) " << shop.nextWeaponLabel()
+                  << std::string(std::max<int>(0, 37 - static_cast<int>(shop.nextWeaponLabel().size())), ' ')
+                  << (shop.weaponTier < 3 ? std::to_string(shop.weaponPrice()) + "g" : "SOLD OUT") << "\n"
+                  << "  8) Leave the shop\n";
+
+        int choice = readChoice(1, 8);
+        if (choice == 8) return;
+
+        if (choice == 7 && shop.weaponTier >= 3) {
+            std::cout << "Your weapon is already tempered to perfection!\n";
+            continue;
+        }
+
+        int price = 0;
+        switch (choice) {
+            case 1: price = shop.potionPrice();   break;
+            case 2: price = shop.fullHealPrice(); break;
+            case 3: price = shop.attackPrice();   break;
+            case 4: price = shop.defensePrice();  break;
+            case 5: price = shop.vitalityPrice(); break;
+            case 6: price = shop.manaPrice();     break;
+            case 7: price = shop.weaponPrice();   break;
+        }
+
+        if (choice == 2 && player.hp() == player.maxHp()) {
+            std::cout << "You're already at full health!\n";
+            continue;
+        }
+        if (!player.spendGold(price)) {
+            std::cout << "Not enough gold!\n";
+            continue;
+        }
+
+        switch (choice) {
+            case 1:
+                player.addPotion();
+                std::cout << "You bought a potion.\n";
+                break;
+            case 2:
+                player.heal(player.maxHp());
+                std::cout << "You feel fully restored.\n";
+                break;
+            case 3:
+                player.increaseAttack(3);
+                ++shop.attackBought;
+                std::cout << "ATK is now " << player.attackStat() << ".\n";
+                break;
+            case 4:
+                player.increaseDefense(2);
+                ++shop.defenseBought;
+                std::cout << "DEF is now " << player.defenseStat() << ".\n";
+                break;
+            case 5:
+                player.increaseMaxHp(20);
+                ++shop.vitalityBought;
+                std::cout << "Max HP is now " << player.maxHp() << ".\n";
+                break;
+            case 6:
+                player.increaseMaxMana(10);
+                ++shop.manaBought;
+                std::cout << "Your " << player.resource() << " pool grows.\n";
+                break;
+            case 7: {
+                double newMult = shop.nextWeaponMult();
+                player.setDamageMult(newMult);
+                ++shop.weaponTier;
+                std::cout << "Your weapon is upgraded! All damage now scales by "
+                          << std::fixed << std::setprecision(2) << newMult << "x.\n";
+                break;
+            }
+        }
+    }
+}
+
+void runTavern(Player& player) {
+    static const std::vector<std::string> rumors = {
+        "\"Every 5th creature in the Whispering Forest is a towering Boss. Bring potions!\"",
+        "\"Trolls roam the Echoing Caves—great for mid-game training and fat pouches of gold.\"",
+        "\"Weapon tempering in the shop multiplies all your attack and ability damage!\"",
+        "\"Armor won't save foes from Backstab, Fireball, or Smite.\""};
+
+    std::cout << "\n==============================\n"
+              << "    THE RUSTY DRAGON TAVERN\n"
+              << "==============================\n"
+              << "\"Pull up a chair by the hearth, friend.\"\n";
+
+    while (true) {
+        std::cout << "\n";
+        player.printStatus();
+        std::cout << "\n\n"
+                  << "  1) Rent a room (Full HP & " << player.resource() << ")     15g\n"
+                  << "  2) Listen to local rumors               Free\n"
+                  << "  3) Leave the tavern\n";
+
+        int choice = readChoice(1, 3);
+        if (choice == 3) return;
+
+        if (choice == 1) {
+            if (!player.spendGold(15)) {
+                std::cout << "Not enough gold!\n";
+                continue;
+            }
+            player.heal(player.maxHp());
+            player.restoreMana();
+            std::cout << "You sleep soundly and wake up completely refreshed!\n";
+        } else {
+            const std::string& line = rumors[randRange(0, static_cast<int>(rumors.size()) - 1)];
+            std::cout << "A patron leans in: " << line << "\n";
+        }
+    }
+}
+
+// ---------- Level-up: stat points ----------
+
+// Lets the player spend unspent stat points. Can be left early; points are kept.
+void spendStatPoints(Player& player) {
+    if (player.statPoints() == 0) {
+        std::cout << "You have no stat points to spend.\n";
+        return;
+    }
+
+    while (player.statPoints() > 0) {
+        std::cout << "\n--- Level " << player.level() << ": "
+                  << player.statPoints() << " stat point(s) available ---\n";
+        player.printStats();
+        std::cout << "  1) Vitality  (+10 Max HP)\n"
+                  << "  2) Strength  (+2 ATK)\n"
+                  << "  3) Toughness (+1 DEF)\n"
+                  << "  4) Focus     (+5 Max " << player.resource() << ")\n"
+                  << "  5) Save the remaining points for later\n";
+
+        int choice = readChoice(1, 5);
+        if (choice == 5) return;
+
+        player.spendStatPoint();
+        switch (choice) {
+            case 1:
+                player.increaseMaxHp(10);
+                std::cout << "Max HP is now " << player.maxHp() << ".\n";
+                break;
+            case 2:
+                player.increaseAttack(2);
+                std::cout << "ATK is now " << player.attackStat() << ".\n";
+                break;
+            case 3:
+                player.increaseDefense(1);
+                std::cout << "DEF is now " << player.defenseStat() << ".\n";
+                break;
+            case 4:
+                player.increaseMaxMana(5);
+                std::cout << "Your " << player.resource() << " pool grows.\n";
+                break;
+        }
+    }
+    std::cout << "\nAll stat points spent.\n";
+}
+
+// ---------- Combat areas: Forest & Caves ----------
+
+struct Progress {
+    int wave = 1;       // next forest enemy's level
+    int caveWave = 1;   // next cave troll's level
+    int defeated = 0;
+    int totalGold = 0;
+    int totalXp = 0;
+};
+
+// Random non-combat encounters between waves. Returns false if a trap kills the player.
+bool triggerForestEvent(Player& player, Progress& prog) {
+    int event = randRange(1, 3);
+    std::cout << "\n*** Forest Encounter ***\n";
+
+    if (event == 1) {
+        std::cout << "You find a moss-covered shrine bubbling with clear spring water.\n"
+                  << "  1) Drink from the spring (+25 HP)\n"
+                  << "  2) Leave it alone\n";
+        if (readChoice(1, 2) == 1) {
+            int healed = player.heal(25);
+            std::cout << "Cool water restores " << healed << " HP!\n";
+        }
+    } else if (event == 2) {
+        std::cout << "A hooded peddler steps from behind an oak, offering a cheap potion for 15g.\n"
+                  << "  1) Buy potion (15g)\n"
+                  << "  2) Decline\n";
+        if (readChoice(1, 2) == 1) {
+            if (player.spendGold(15)) {
+                player.addPotion();
+                std::cout << "You pocket the potion.\n";
+            } else {
+                std::cout << "You don't have enough gold.\n";
+            }
+        }
+    } else {
+        std::cout << "An ironbound chest sits half-buried in the roots.\n"
+                  << "  1) Pry it open\n"
+                  << "  2) Walk away\n";
+        if (readChoice(1, 2) == 1) {
+            if (randRange(1, 100) <= 75) {
+                int foundGold = randRange(15, 30) + 3 * prog.wave;
+                player.addGold(foundGold);
+                prog.totalGold += foundGold;
+                std::cout << "Jackpot! You find " << foundGold << " gold inside.\n";
+            } else {
+                int trapDmg = player.takeDamage(8 + 2 * prog.wave, true);
+                std::cout << "A poison needle snaps out! You take " << trapDmg << " damage.\n";
+            }
+        }
+    }
+    return player.isAlive();
+}
+
+// Fights enemies in the forest until the player returns to the village.
+// Returns false if the player died.
+bool exploreForest(Player& player, Progress& prog) {
+    std::cout << "\nYou step beneath the canopy of the Whispering Forest...\n";
+
+    while (true) {
+        Enemy enemy = Enemy::generate(prog.wave);
+        std::cout << "\n##############################\n"
+                  << "Enemy #" << prog.wave << ": " << enemy.name() << " emerges from the trees!\n"
+                  << "##############################\n";
+
+        if (!runBattle(player, enemy)) return false;
+
+        int gold = enemy.goldDrop();
+        int xp = enemy.xpDrop();
+        player.addGold(gold);
+        prog.totalGold += gold;
+        prog.totalXp += xp;
+        ++prog.defeated;
+        ++prog.wave;
+        player.restoreMana();
+
+        std::cout << "\n" << enemy.name() << " is defeated! It drops " << gold
+                  << " gold and " << xp << " XP.\n"
+                  << "Your " << player.resource() << " is restored.\n";
+
+        int levelsGained = player.addXp(xp);
+        if (levelsGained > 0) {
+            std::cout << "\n*** LEVEL UP! " << player.name() << " is now level "
+                      << player.level() << "! (+" << levelsGained * Player::kStatPointsPerLevel
+                      << " stat points) ***\n";
+            spendStatPoints(player);
+        }
+
+        std::cout << "\nWhat now?\n"
+                  << "  1) Press deeper into the forest\n"
+                  << "  2) Return to the village\n";
+        if (readChoice(1, 2) == 2) {
+            std::cout << "\nYou make your way back to Oakhaven.\n";
+            return true;
+        }
+
+        // 30% chance for a random encounter before the next fight.
+        if (randRange(1, 100) <= 30) {
+            if (!triggerForestEvent(player, prog)) return false;
+        }
+    }
+}
+
+// Mid-game cave zone populated by trolls. Returns false if the player died.
+bool exploreCaves(Player& player, Progress& prog) {
+    std::cout << "\nYou light a torch and descend into the damp Echoing Caves...\n";
+
+    while (true) {
+        Enemy troll = Enemy::generateCaveTroll(prog.caveWave);
+        std::cout << "\n==============================\n"
+                  << "Cave Troll #" << prog.caveWave << ": " << troll.name()
+                  << " lumbers out of the dark!\n"
+                  << "==============================\n";
+
+        if (!runBattle(player, troll)) return false;
+
+        int gold = troll.goldDrop();
+        int xp = troll.xpDrop();
+        player.addGold(gold);
+        prog.totalGold += gold;
+        prog.totalXp += xp;
+        ++prog.defeated;
+        ++prog.caveWave;
+        player.restoreMana();
+
+        std::cout << "\n" << troll.name() << " crashes to the cavern floor! It drops "
+                  << gold << " gold and " << xp << " XP.\n"
+                  << "Your " << player.resource() << " is restored.\n";
+
+        int levelsGained = player.addXp(xp);
+        if (levelsGained > 0) {
+            std::cout << "\n*** LEVEL UP! " << player.name() << " is now level "
+                      << player.level() << "! (+" << levelsGained * Player::kStatPointsPerLevel
+                      << " stat points) ***\n";
+            spendStatPoints(player);
+        }
+
+        std::cout << "\nWhat now?\n"
+                  << "  1) Venture deeper into the caves\n"
+                  << "  2) Climb back out to Oakhaven\n";
+        if (readChoice(1, 2) == 2) {
+            std::cout << "\nYou return to the daylight of Oakhaven.\n";
+            return true;
+        }
+    }
+}
+
+// ---------- Class selection ----------
+
+Player chooseClass(const std::string& name) {
+    std::vector<ClassDef> classes = allClasses();
+
+    std::cout << "\nChoose your class:\n";
+    for (size_t i = 0; i < classes.size(); ++i) {
+        const ClassDef& c = classes[i];
+        std::cout << "\n  " << (i + 1) << ") " << c.name << " - " << c.blurb << "\n"
+                  << "     HP " << c.hp << "  ATK " << c.attack << "  DEF " << c.defense
+                  << "  " << c.resource << " " << c.mana << "\n"
+                  << "     Skills: ";
+        for (size_t j = 0; j < c.abilities.size(); ++j) {
+            std::cout << (j ? ", " : "") << c.abilities[j].name;
+        }
+        std::cout << "\n";
+    }
+
+    int choice = readChoice(1, static_cast<int>(classes.size()));
+    return Player(name, classes[choice - 1]);
+}
+
+// ---------- Main ----------
+
+int main() {
+    std::cout << "=== Legend of Oakhaven ===\n";
+    std::cout << "Enter your hero's name: ";
+    std::string name;
+    std::getline(std::cin, name);
+    if (name.empty()) name = "Hero";
+
+    Player player = chooseClass(name);
+    ShopState shop;
+    Progress prog;
+
+    std::cout << "\n" << player.name() << " the " << player.className()
+              << " arrives in the village of Oakhaven.\n";
+
+    bool quit = false;
+    while (!quit && player.isAlive()) {
+        std::cout << "\n==============================\n"
+                  << "     VILLAGE OF OAKHAVEN\n"
+                  << "==============================\n";
+        player.printStatus();
+        std::cout << "\n\n"
+                  << "  1) Visit the general store\n"
+                  << "  2) Visit the Rusty Dragon tavern\n"
+                  << "  3) Venture into the Whispering Forest (Waves)\n"
+                  << "  4) Explore the Echoing Caves (Mid-game Trolls)\n"
+                  << "  5) Spend stat points" << (player.statPoints() > 0
+                        ? " (" + std::to_string(player.statPoints()) + " available)" : "") << "\n"
+                  << "  6) Check your character\n"
+                  << "  7) Leave the game\n";
+
+        switch (readChoice(1, 7)) {
+            case 1:
+                runShop(player, shop);
+                break;
+            case 2:
+                runTavern(player);
+                break;
+            case 3:
+                if (!exploreForest(player, prog)) {
+                    std::cout << "\n==============================\n"
+                              << "Defeat... " << player.name() << " the " << player.className()
+                              << " has fallen in the forest.\n";
+                }
+                break;
+            case 4:
+                if (!exploreCaves(player, prog)) {
+                    std::cout << "\n==============================\n"
+                              << "Defeat... " << player.name() << " the " << player.className()
+                              << " was crushed by a troll in the caves.\n";
+                }
+                break;
+            case 5:
+                spendStatPoints(player);
+                break;
+            case 6:
+                std::cout << "\n";
+                player.printStats();
+                break;
+            case 7:
+                quit = true;
+                std::cout << "\nYou leave Oakhaven behind. Farewell!\n";
+                break;
+        }
+    }
+
+    std::cout << "==============================\n"
+              << "Class: " << player.className() << "  Level: " << player.level() << "\n"
+              << "Enemies defeated: " << prog.defeated << "\n"
+              << "Total gold earned: " << prog.totalGold << "\n"
+              << "Total XP earned: " << prog.totalXp << "\n"
+              << "==============================\n";
+    return 0;
+}
