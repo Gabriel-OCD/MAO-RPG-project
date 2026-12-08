@@ -318,7 +318,7 @@ void runTavern(Player& player) {
         "\"Trolls roam the Echoing Caves—great for mid-game training and fat pouches of gold.\"",
         "\"Weapon tempering in the shop multiplies all your attack and ability damage!\"",
         "\"Armor won't save foes from Backstab, Fireball, or Smite.\"",
-        "\"Seven rooms deep in the old dungeon, a boss guards the treasure hoard...\""};
+        "\"Five rooms deep in the old dungeon, a boss guards the treasure hoard...\""};
 
     std::cout << "\n==============================\n"
               << "    THE RUSTY DRAGON TAVERN\n"
@@ -560,7 +560,7 @@ static void claimVictory(Player& player, Progress& prog, const Enemy& foe) {
     }
 }
 
-// Walk through 7 random rooms; the last one holds the boss.
+// Walk through 5 rooms (entrance, 3 random, boss); the last one holds the boss.
 // Returns false if the player died.
 bool exploreDungeon(Player& player, Progress& prog) {
     std::cout << "\nYou push open the heavy door of the old dungeon...\n";
@@ -586,7 +586,7 @@ bool exploreDungeon(Player& player, Progress& prog) {
                     break;
                 }
                 case RoomType::TRAP: {
-                    int dmg = player.takeDamage(6 + 3 * player.level(), true);
+                    int dmg = player.takeDamage(4 + 2 * player.level(), true);
                     std::cout << "You trigger a trap and take " << dmg << " damage!\n";
                     if (!player.isAlive()) return false;
                     break;

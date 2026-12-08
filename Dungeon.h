@@ -29,11 +29,11 @@ struct Room
 class Dungeon
 {
 public:
-    static const int ROOM_COUNT = 7;
+    static const int ROOM_COUNT = 5;
 
     Dungeon();                       // generates a dungeon straight away
 
-    void generate();                 // (re)build the 7 random rooms
+    void generate();                 // (re)build the 5 rooms: entrance, 3 middle rooms, boss
 
     // getters
     int  getCurrentIndex() const { return current; }
