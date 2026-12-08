@@ -1,37 +1,59 @@
 // game.cpp
 // Team MAO
 // Legend of Oakhaven - main entry point
-// Build: g++ -std=c++17 -Wall -Wextra -o game game.cpp RPG.cpp Dungeon.cpp enemy.cpp Character.cpp Player.cpp Combat.cpp
+// Build: g++ -std=c++17 -Wall -Wextra -o game game.cpp Dungeon.cpp enemy.cpp Character.cpp Player.cpp Combat.cpp
 
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <optional>
 #include <string>
-#include "RPG.h"
 #include "Combat.h"
 
-// Writes the player's progress to save.txt using the RPG class.
+// Writes the player's progress to save.txt.
+// Format (one value per line): name, class, level, hp, xp, gold, location.
 static void saveGame(const Player& p) {
-    RPG rpg;
-    rpg.setName(p.name());
-    rpg.setClass(p.className());
-    rpg.setLevel(p.level());
-    rpg.setHP(p.hp());
-    rpg.setXP(p.xp());
-    rpg.setGold(p.gold());
-    rpg.setLocation("Oakhaven");
-    rpg.SaveGame();
+    std::ofstream out("save.txt");
+    if (!out) {
+        std::cout << "Error: Could not save game!\n";
+        return;
+    }
+    out << p.name() << '\n'
+        << p.className() << '\n'
+        << p.level() << '\n'
+        << p.hp() << '\n'
+        << p.xp() << '\n'
+        << p.gold() << '\n'
+        << "Oakhaven" << '\n';
+    std::cout << "Game saved successfully!\n";
 }
 
-// Reads save.txt (via RPG::LoadGame) and rebuilds a Player from it.
+// Reads save.txt and rebuilds a Player from it.
 static std::optional<Player> loadGame() {
-    RPG rpg;
-    if (!rpg.LoadGame()) return std::nullopt;
+    std::ifstream in("save.txt");
+    if (!in) {
+        std::cout << "No save file found!\n";
+        return std::nullopt;
+    }
+
+    std::string name, className, location;
+    int level, hp, xp, gold;
+    std::getline(in, name);
+    std::getline(in, className);
+    in >> level >> hp >> xp >> gold;
+    in.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
+    std::getline(in, location);
+
+    if (in.fail()) {
+        std::cout << "Error: Save file is corrupted!\n";
+        return std::nullopt;
+    }
 
     for (const ClassDef& def : allClasses()) {
-        if (def.name == rpg.getClass()) {
-            Player p(rpg.getName(), def);
-            p.restore(rpg.getLevel(), rpg.getXP(), rpg.getGold(), rpg.getHP());
+        if (def.name == className) {
+            Player p(name, def);
+            p.restore(level, xp, gold, hp);
+            std::cout << "Game loaded successfully!\n";
             return p;
         }
     }
