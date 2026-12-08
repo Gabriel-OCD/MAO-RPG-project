@@ -47,6 +47,8 @@ public:
     const std::vector<Ability>& abilities() const { return def_.abilities; }
 
     int potions() const { return potions_; }
+    int mana() const { return mana_; }
+    int maxMana() const { return maxMana_; }
     int gold() const { return gold_; }
 
     // Experience & levelling.
@@ -56,14 +58,29 @@ public:
     int xpToNext() const { return 40 + 20 * level_; }
     int statPoints() const { return statPoints_; }
 
-    // Rebuilds progress from a save file. Stat points for the levels already
-    // gained are handed back, because upgrades themselves are not saved.
+    // Rebuilds basic progress from a save file. For old saves that lack upgrade
+    // data, stat points for the levels already gained are handed back.
     void restore(int level, int xp, int gold, int hp) {
         level_ = std::max(1, level);
         xp_ = std::max(0, xp);
         gold_ = std::max(0, gold);
         statPoints_ = (level_ - 1) * kStatPointsPerLevel;
         setHp(hp);
+    }
+
+    // Restores the upgraded stats from a save file (the counterpart of what the
+    // shop and stat-point screens change). Call after restore().
+    void restoreStats(int maxHp, int attack, int defense, int maxMana,
+                      double dmgMult, int statPoints, int potions) {
+        maxHp_ = std::max(1, maxHp);
+        attack_ = attack;
+        defense_ = defense;
+        maxMana_ = std::max(0, maxMana);
+        mana_ = maxMana_;
+        damageMult_ = dmgMult;
+        statPoints_ = std::max(0, statPoints);
+        potions_ = std::max(0, potions);
+        hp_ = std::min(hp_, maxHp_);
     }
 
     // Adds XP and levels up as many times as needed. Returns levels gained.

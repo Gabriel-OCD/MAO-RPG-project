@@ -1,7 +1,6 @@
 // game.cpp
 // Team MAO
 // Legend of Oakhaven - main entry point
-// Build: g++ -std=c++17 -Wall -Wextra -o game game.cpp Dungeon.cpp enemy.cpp Character.cpp Player.cpp Combat.cpp
 
 #include <fstream>
 #include <iostream>
@@ -11,8 +10,11 @@
 #include "Combat.h"
 
 // Writes the player's progress to save.txt.
-// Format (one value per line): name, class, level, hp, xp, gold, location.
-static void saveGame(const Player& p) {
+// Lines: name, class, level, hp, xp, gold, location, then (v2 data)
+//   maxHp attack defense maxMana damageMult statPoints potions
+//   attackBought defenseBought vitalityBought manaBought weaponTier
+//   wave caveWave defeated totalGold totalXp
+static void saveGame(const Player& p, const ShopState& shop, const Progress& prog) {
     std::ofstream out("save.txt");
     if (!out) {
         std::cout << "Error: Could not save game!\n";
@@ -24,12 +26,24 @@ static void saveGame(const Player& p) {
         << p.hp() << '\n'
         << p.xp() << '\n'
         << p.gold() << '\n'
-        << "Oakhaven" << '\n';
+        << "Oakhaven" << '\n'
+        << p.maxHp() << ' ' << p.attackStat() << ' ' << p.defenseStat() << ' '
+        << p.maxMana() << ' ' << p.damageMult() << ' ' << p.statPoints() << ' '
+        << p.potions() << '\n'
+        << shop.attackBought << ' ' << shop.defenseBought << ' ' << shop.vitalityBought << ' '
+        << shop.manaBought << ' ' << shop.weaponTier << '\n'
+        << prog.wave << ' ' << prog.caveWave << ' ' << prog.defeated << ' '
+        << prog.totalGold << ' ' << prog.totalXp << '\n';
+    out.flush();
+    if (!out) {
+        std::cout << "Error: Could not save game!\n";
+        return;
+    }
     std::cout << "Game saved successfully!\n";
 }
 
-// Reads save.txt and rebuilds a Player from it.
-static std::optional<Player> loadGame() {
+// Reads save.txt and rebuilds a Player (plus shop and progress) from it.
+static std::optional<Player> loadGame(ShopState& shop, Progress& prog) {
     std::ifstream in("save.txt");
     if (!in) {
         std::cout << "No save file found!\n";
@@ -49,10 +63,28 @@ static std::optional<Player> loadGame() {
         return std::nullopt;
     }
 
-    for (const ClassDef& def : allClasses()) {
-        if (def.name == className) {
-            Player p(name, def);
+    // Upgrade data (missing in old saves).
+    int maxHp, atk, def, maxMana, statPts, potions;
+    double dmgMult;
+    ShopState s;
+    Progress pr;
+    in >> maxHp >> atk >> def >> maxMana >> dmgMult >> statPts >> potions
+       >> s.attackBought >> s.defenseBought >> s.vitalityBought >> s.manaBought >> s.weaponTier
+       >> pr.wave >> pr.caveWave >> pr.defeated >> pr.totalGold >> pr.totalXp;
+    bool hasUpgrades = !in.fail();
+
+    for (const ClassDef& d : allClasses()) {
+        if (d.name == className) {
+            Player p(name, d);
             p.restore(level, xp, gold, hp);
+            if (hasUpgrades) {
+                p.restoreStats(maxHp, atk, def, maxMana, dmgMult, statPts, potions);
+                p.setHp(hp);   // clamp against the restored max HP
+                shop = s;
+                prog = pr;
+            } else {
+                std::cout << "(Old save format: upgrades were not stored, stat points refunded.)\n";
+            }
             std::cout << "Game loaded successfully!\n";
             return p;
         }
@@ -76,15 +108,15 @@ int main() {
     int start = readChoice(1, 2);
     std::cin.ignore(std::numeric_limits<std::streamsize>::max(), '\n');
 
+    ShopState shop;
+    Progress prog;
+
     std::optional<Player> loaded;
     if (start == 2) {
-        loaded = loadGame();
+        loaded = loadGame(shop, prog);
         if (!loaded) std::cout << "Starting a new game instead.\n";
     }
     Player player = loaded ? *loaded : newGame();
-
-    ShopState shop;
-    Progress prog;
 
     std::cout << "\n" << player.name() << " the " << player.className()
               << " arrives in the village of Oakhaven.\n";
@@ -143,7 +175,7 @@ int main() {
                 player.printStats();
                 break;
             case 8:
-                saveGame(player);
+                saveGame(player, shop, prog);
                 break;
             case 9:
                 quit = true;
