@@ -7,7 +7,9 @@
 #include <limits>
 #include <optional>
 #include <string>
-#include "Combat.h"
+#include "Areas.h"
+#include "Player.h"
+#include "Village.h"
 
 // Writes the player's progress to save.txt.
 // Lines: name, class, level, hp, xp, gold, location, then (v2 data)

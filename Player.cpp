@@ -1,6 +1,7 @@
 // Player.cpp
 // Team MAO
 #include "Player.h"
+#include <iostream>
 
 std::vector<ClassDef> allClasses() {
     return {
@@ -29,4 +30,26 @@ std::vector<ClassDef> allClasses() {
          {{AbilityId::Smite, "Smite", 14, "Radiant strike for 1.7x damage, ignores armor"},
           {AbilityId::HolyLight, "Holy Light", 16, "Restore 25 HP with divine warmth"}}},
     };
+}
+
+// ---------- Class selection ----------
+
+Player chooseClass(const std::string& name) {
+    std::vector<ClassDef> classes = allClasses();
+
+    std::cout << "\nChoose your class:\n";
+    for (size_t i = 0; i < classes.size(); ++i) {
+        const ClassDef& c = classes[i];
+        std::cout << "\n  " << (i + 1) << ") " << c.name << " - " << c.blurb << "\n"
+                  << "     HP " << c.hp << "  ATK " << c.attack << "  DEF " << c.defense
+                  << "  " << c.resource << " " << c.mana << "\n"
+                  << "     Skills: ";
+        for (size_t j = 0; j < c.abilities.size(); ++j) {
+            std::cout << (j ? ", " : "") << c.abilities[j].name;
+        }
+        std::cout << "\n";
+    }
+
+    int choice = readChoice(1, static_cast<int>(classes.size()));
+    return Player(name, classes[choice - 1]);
 }
