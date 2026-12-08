@@ -78,7 +78,7 @@ int main() {
                   << "  2) Visit the Rusty Dragon tavern\n"
                   << "  3) Venture into the Whispering Forest (Waves)\n"
                   << "  4) Explore the Echoing Caves (Mid-game Trolls)\n"
-                  << "  5) Enter the Old Dungeon (5 rooms: entrance, 3 rooms, boss)\n"
+                  << "  5) Enter the Old Dungeon (Boss fight)\n"
                   << "  6) Spend stat points" << (player.statPoints() > 0
                         ? " (" + std::to_string(player.statPoints()) + " available)" : "") << "\n"
                   << "  7) Check your character\n"

@@ -145,16 +145,21 @@ void Dungeon::describeCurrentRoom()
 
 void Dungeon::showMap() const
 {
-    cout << "\nDungeon map:" << endl;
+    cout << "\nDungeon map:\n\n  ";
     for (int i = 0; i < (int)rooms.size(); i++)
     {
-        cout << (i == current ? " [YOU] " : "       ");
-        if (rooms[i].visited)
-            cout << (i + 1) << ". " << rooms[i].name << " (" << typeToString(rooms[i].type) << ")";
+        if (i > 0)
+            cout << " --- ";
+
+        // visited rooms show their type, unvisited rooms show ???
+        string label = rooms[i].visited ? typeToString(rooms[i].type) : "???";
+
+        if (i == current)
+            cout << "[" << label << "]";   // brackets mark where you are
         else
-            cout << (i + 1) << ". ???";
-        cout << endl;
+            cout << label;
     }
+    cout << "\n\n  [ ] = you are here" << endl;
 }
 
 string Dungeon::typeToString(RoomType t)
