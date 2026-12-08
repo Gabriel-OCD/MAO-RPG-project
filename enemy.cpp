@@ -31,7 +31,7 @@ Enemy Enemy::generateCaveTroll(int caveWave) {
     double mult = boss ? 1.25 : 1.0;
 
     std::string name = trollNames[randRange(0, static_cast<int>(trollNames.size()) - 1)];
-    if (boss) name = "BOSS " + name + " Chieftain";
+    if (boss) name = "BOSS " + name + " \"Zug Zug\"";
 
     // Mid-game tuning: slightly tougher than the forest, but ramps up slowly.
     int hp      = static_cast<int>((70 + 8 * caveWave) * mult);
