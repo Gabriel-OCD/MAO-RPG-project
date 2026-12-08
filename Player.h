@@ -157,4 +157,8 @@ private:
     int statPoints_ = 0;
 };
 
+
+// Character creation menu (defined in Player.cpp)
+Player chooseClass(const std::string& name);
+
 #endif
